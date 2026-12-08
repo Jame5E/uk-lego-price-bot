@@ -73,6 +73,12 @@ def test_purge_implausible_history_and_persisted_dev_mode():
     db.set_dev_mode(False)
     assert db.get_dev_mode(default=True) is False
 
+    assert db.get_paused(default=False) is False
+    db.set_paused(True)
+    assert db.get_paused(default=False) is True
+    db.set_paused(False)
+    assert db.get_paused(default=True) is False
+
     item = db.add_item(name="Mercedes-AMG F1 W14", rrp_gbp=189.99, set_number="42171")
     # Bogus £19.99 accessory row + bogus 'other' row + genuine £154.99 Amazon UK row
     db.record_price(item.id, 19.99, 0.0, 19.99, "amazon_uk")

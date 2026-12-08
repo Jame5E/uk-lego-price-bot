@@ -106,6 +106,7 @@ class LegoTrackerBot(discord.Client):
         self._last_retiring_meta_check: dict[int, float] = {}
         env_dev = os.getenv("DEV_MODE", "false").lower() == "true"
         self.dev_mode: bool = self.db.get_dev_mode(default=env_dev)
+        self.is_paused: bool = self.db.get_paused(default=False)
 
     def _startup_sync_and_clean(self) -> None:
         """Sync wishlist.json into SQLite, clean legacy set titles, and purge poisoned/old history."""
@@ -227,6 +228,8 @@ class LegoTrackerBot(discord.Client):
 
     @tasks.loop(minutes=1)
     async def cooldown_watcher_loop(self) -> None:
+        if self.is_paused:
+            return
         finished = pop_finished_cooldowns()
         if not finished:
             return
@@ -254,6 +257,8 @@ class LegoTrackerBot(discord.Client):
 
     @tasks.loop(minutes=30)
     async def price_check_loop(self) -> None:
+        if self.is_paused:
+            return
         try:
             await asyncio.sleep(random.uniform(5.0, 90.0))
             await asyncio.wait_for(self.run_price_checks(scheduled=True), timeout=600.0)
@@ -1158,9 +1163,11 @@ class LegoTrackerBot(discord.Client):
 
             stores_str = ", ".join(r.display_name for r in APPROVED_UK_RETAILERS)
             dev_str = "ON (pings suppressed)" if self.dev_mode else "OFF"
+            run_state_str = "⏸️ **PAUSED** *(run `/bot start` to resume)*" if self.is_paused else "▶️ **RUNNING**"
             embed = make_status_embed(
                 "🤖 LEGO Bot Status",
                 (
+                    f"⚡ **State:** {run_state_str}\n"
                     f"⏱️ **Check Tick:** Every {self.config.check_interval_minutes} min (next {next_str} • ≥{self.config.stale_check_hours:g}h staleness queue)\n"
                     f"🧩 **Tracked Sets:** {len(items)} ({retiring_count} retiring soon)\n"
                     f"💾 **Price Cache:** {cached_count} set(s) cached ({cache_ttl // 60}m TTL)\n"
@@ -1170,7 +1177,7 @@ class LegoTrackerBot(discord.Client):
                     f"🛒 **Approved UK Stores ({len(APPROVED_UK_RETAILERS)}):** {stores_str}\n\n"
                     f"**Source Health:**\n{health_lines}"
                 ),
-                color=discord.Color.blue(),
+                color=discord.Color.orange() if self.is_paused else discord.Color.blue(),
             )
             await interaction.response.send_message(embed=embed)
 
@@ -1193,6 +1200,64 @@ class LegoTrackerBot(discord.Client):
                 color=color,
             )
             await interaction.response.send_message(embed=embed)
+
+        @bot_group.command(name="stop", description="Stop all scheduled price checks and background alerts until /bot start is run")
+        async def bot_stop(interaction: discord.Interaction) -> None:
+            if not is_admin_user(interaction, self.config.user_id):
+                await interaction.response.send_message(
+                    embed=make_error_embed("Admin Only", "Only server admins can use `/bot` commands."),
+                    ephemeral=True,
+                )
+                return
+            self.is_paused = True
+            self.db.set_paused(True)
+            channel = self.get_channel(self.config.channel_id)
+            if isinstance(channel, discord.abc.Messageable):
+                status_msg = await self._get_status_message(channel)
+                if status_msg is not None:
+                    try:
+                        await status_msg.edit(
+                            content=self._format_status_text("⏸️ **Paused** — All scheduled checks stopped until `/bot start` is run."),
+                            allowed_mentions=discord.AllowedMentions.none(),
+                        )
+                    except Exception:
+                        pass
+            await interaction.response.send_message(
+                embed=make_status_embed(
+                    "⏸️ Bot Stopped",
+                    "All scheduled price checks, background alerts, and quota spending are now **paused** *(saved across restarts)*.\nRun `/bot start` whenever you want to resume.",
+                    color=discord.Color.orange(),
+                )
+            )
+
+        @bot_group.command(name="start", description="Resume scheduled price checks and background alerts")
+        async def bot_start(interaction: discord.Interaction) -> None:
+            if not is_admin_user(interaction, self.config.user_id):
+                await interaction.response.send_message(
+                    embed=make_error_embed("Admin Only", "Only server admins can use `/bot` commands."),
+                    ephemeral=True,
+                )
+                return
+            self.is_paused = False
+            self.db.set_paused(False)
+            channel = self.get_channel(self.config.channel_id)
+            if isinstance(channel, discord.abc.Messageable):
+                status_msg = await self._get_status_message(channel)
+                if status_msg is not None:
+                    try:
+                        await status_msg.edit(
+                            content=self._format_status_text("▶️ **Resumed** — Scheduled price checks are active."),
+                            allowed_mentions=discord.AllowedMentions.none(),
+                        )
+                    except Exception:
+                        pass
+            await interaction.response.send_message(
+                embed=make_status_embed(
+                    "▶️ Bot Started",
+                    "Scheduled price checks and background alerts are now **active** again.",
+                    color=discord.Color.green(),
+                )
+            )
 
         @bot_group.command(name="maintenance", description="Clear price cache, reset store cooldowns, clean history, or export wishlist")
         @app_commands.describe(action="Which maintenance task to run")

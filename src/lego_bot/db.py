@@ -518,6 +518,24 @@ class PriceDatabase:
         )
         self._conn.commit()
 
+    def get_paused(self, default: bool = False) -> bool:
+        row = self._conn.execute(
+            "SELECT value FROM bot_state WHERE key = 'bot_paused'"
+        ).fetchone()
+        if not row:
+            return default
+        return row["value"].lower() == "true"
+
+    def set_paused(self, paused: bool) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO bot_state (key, value) VALUES ('bot_paused', ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            ("true" if paused else "false",),
+        )
+        self._conn.commit()
+
     # --- Generic JSON bot_state helpers ---
 
     def get_state_json(self, key: str, default: Any = None) -> Any:

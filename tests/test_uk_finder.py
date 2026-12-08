@@ -569,4 +569,26 @@ def test_serpapi_not_called_when_direct_offer_exists_or_not_blocked():
     assert best2 is None
     assert serp_mock2.await_count == 0
 
+    # Case 3: Store is in cooldown -> do NOT spend SerpApi on every tick
+    clear_price_cache()
+
+    async def fake_direct_cooldown(session, **kwargs):
+        return [], f"{kwargs.get('label')}: skipped (cooldown)"
+
+    serp_mock3 = AsyncMock(return_value=([], None))
+    with patch("src.lego_bot.uk_finder._fetch_direct_uk_store", side_effect=fake_direct_cooldown), patch(
+        "src.lego_bot.uk_finder._fetch_serpapi_google_shopping_uk", new=serp_mock3
+    ):
+        best3, _ = asyncio.run(
+            _uk_mod.find_best_uk_offer(
+                None,  # type: ignore[arg-type]
+                name="Test Set",
+                set_number="42171",
+                rrp_gbp=189.99,
+                serpapi_key="fake-key",
+            )
+        )
+    assert best3 is None
+    assert serp_mock3.await_count == 0
+
 
