@@ -83,7 +83,7 @@ def test_simplified_commands_and_admin_permissions():
             assert bot_cmd.default_permissions.administrator is True
 
             sub_names = {c.name for c in bot_cmd.commands}  # type: ignore[attr-defined]
-            assert sub_names == {"status", "devmode", "maintenance", "update"}
+            assert sub_names == {"status", "devmode", "stop", "start", "maintenance", "update"}
         finally:
             bot.db.close()
 

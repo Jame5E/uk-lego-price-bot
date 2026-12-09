@@ -176,10 +176,12 @@ def import_cooldown_state(state: dict[str, Any] | None) -> None:
             _SOURCE_COOLDOWN_UNTIL[key] = mono_now + (float(until_epoch) - wall_now)
 
 
-# In-memory price cache (30 minutes) and Amazon /dp/{asin} URL cache
+# In-memory price cache (30 minutes), Amazon /dp/{asin} URL cache, and 24h per-set SerpAPI throttle
 _PRICE_CACHE_TTL_SECONDS = 1800.0
 _PRICE_CACHE: dict[str, tuple[float, "UKOffer", list[str]]] = {}
 _AMAZON_DP_URL_CACHE: dict[str, str] = {}
+_SERPAPI_SET_COOLDOWN_SECONDS = 86400.0
+_SERPAPI_LAST_QUERY_AT: dict[str, float] = {}
 
 
 def get_source_health() -> dict[str, int]:
@@ -206,10 +208,11 @@ def get_price_cache_stats() -> tuple[int, int]:
 
 
 def clear_price_cache() -> int:
-    """Clear all cached price entries and Amazon ASIN URLs, returning removed price entries."""
+    """Clear all cached price entries, Amazon ASIN URLs, and SerpAPI per-set throttle, returning removed price entries."""
     count = len(_PRICE_CACHE)
     _PRICE_CACHE.clear()
     _AMAZON_DP_URL_CACHE.clear()
+    _SERPAPI_LAST_QUERY_AT.clear()
     return count
 
 
@@ -1414,24 +1417,30 @@ async def find_best_uk_offer(
         if err:
             notes.append(err)
 
-    # SerpApi blocked-only fallback: only spend a credit when NO direct offers were found AND a store was blocked/rate-limited
+    # SerpApi blocked-only fallback: only spend a credit when NO direct offers were found AND a store had a fresh block
+    # (Do NOT burn SerpApi credits just because a store is sitting in cooldown.)
     any_blocked = any(
-        any(tok in n.lower() for tok in ("rate-limited", "cooldown", "http 503", "http 403", "http 429"))
+        any(tok in n.lower() for tok in ("rate-limited", "http 503", "http 403", "http 429"))
         for n in notes
     )
     if clean_num and serpapi_key and allow_serpapi and (not offers and any_blocked):
-        serp_offers, serp_err = await _fetch_serpapi_google_shopping_uk(
-            session,
-            clean_num,
-            serpapi_key,
-            rrp_gbp=rrp_gbp,
-            has_amazon_prime=has_amazon_prime,
-            prefer_click_and_collect=prefer_click_and_collect,
-            on_credit_used=on_serpapi_credit_used,
-        )
-        offers.extend(o for o in serp_offers if o.retailer in APPROVED_UK_RETAILERS)
-        if serp_err:
-            notes.append(serp_err)
+        last_serp = _SERPAPI_LAST_QUERY_AT.get(clean_num, 0.0)
+        if not force_refresh and (time.monotonic() - last_serp) < _SERPAPI_SET_COOLDOWN_SECONDS:
+            notes.append("Google Shopping UK (SerpApi): skipped (24h per-set quota guard)")
+        else:
+            _SERPAPI_LAST_QUERY_AT[clean_num] = time.monotonic()
+            serp_offers, serp_err = await _fetch_serpapi_google_shopping_uk(
+                session,
+                clean_num,
+                serpapi_key,
+                rrp_gbp=rrp_gbp,
+                has_amazon_prime=has_amazon_prime,
+                prefer_click_and_collect=prefer_click_and_collect,
+                on_credit_used=on_serpapi_credit_used,
+            )
+            offers.extend(o for o in serp_offers if o.retailer in APPROVED_UK_RETAILERS)
+            if serp_err:
+                notes.append(serp_err)
 
     if not offers:
         return None, notes
